@@ -10,6 +10,8 @@
   const TARGET_FPS = 24;
   const FRAME_INTERVAL = 1000 / TARGET_FPS;
   const MAX_BUFFER_PIXELS = 1600 * 900;
+  // Target ~1 grain cell per ~1.5 CSS pixels so grain stays fine and consistent across screen/image sizes
+  const GRAIN_SCALE = 1 / 1.5;
   const MED_SRC = "esbg-med.jpg";
   const HIGH_SRC = bgImg.getAttribute("src") || "esbg.jpg";
 
@@ -19,6 +21,7 @@
   let pixels32 = null;
   let lastTime = 0;
   let rafId = null;
+  let grainReady = false;
 
   const isLittleEndian = (() => {
     const buf = new ArrayBuffer(4);
@@ -34,20 +37,15 @@
   }
 
   function resize() {
+    if (!grainReady) return;
+
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(1, rect.width);
     const cssH = Math.max(1, rect.height);
 
-    let grainW = cssW;
-    let grainH = cssH;
-
-    const refW = bgImg.naturalWidth || cssW;
-    const refH = bgImg.naturalHeight || cssH;
-    if (refW > 0 && refH > 0) {
-      const coverScale = Math.max(cssW / refW, cssH / refH);
-      grainW = cssW / coverScale;
-      grainH = cssH / coverScale;
-    }
+    // Keep grain scale tied to viewport dimensions rather than dividing by coverScale
+    let grainW = cssW * GRAIN_SCALE;
+    let grainH = cssH * GRAIN_SCALE;
 
     const area = grainW * grainH;
     if (area > MAX_BUFFER_PIXELS) {
@@ -56,9 +54,15 @@
       grainH *= scaleDown;
     }
 
-    width = Math.max(1, Math.round(grainW));
-    height = Math.max(1, Math.round(grainH));
+    const nextW = Math.max(1, Math.round(grainW));
+    const nextH = Math.max(1, Math.round(grainH));
 
+    if (nextW === width && nextH === height && imageData && pixels32) {
+      return;
+    }
+
+    width = nextW;
+    height = nextH;
     canvas.width = width;
     canvas.height = height;
     imageData = ctx.createImageData(width, height);
@@ -66,7 +70,7 @@
   }
 
   function renderPerPixelNoise() {
-    if (!imageData || !pixels32) return;
+    if (!grainReady || !imageData || !pixels32) return;
     for (let i = 0; i < pixels32.length; i++) {
       const v = (Math.random() * 256) | 0;
       pixels32[i] = packGrayPixel(v, 255);
@@ -75,7 +79,7 @@
   }
 
   function loop(now) {
-    if (document.hidden) {
+    if (document.hidden || !grainReady) {
       rafId = null;
       return;
     }
@@ -92,7 +96,7 @@
   }
 
   function startLoop() {
-    if (rafId || document.hidden) return;
+    if (!grainReady || rafId || document.hidden) return;
     renderPerPixelNoise();
     if (!reduceMotion.matches) {
       lastTime = performance.now();
@@ -105,6 +109,17 @@
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+  }
+
+  function activateGrainOnceScaleKnown() {
+    if (!grainReady) {
+      grainReady = true;
+      resize();
+      startLoop();
+      return;
+    }
+    resize();
+    renderPerPixelNoise();
   }
 
   function loadAndDecode(src) {
@@ -127,13 +142,13 @@
   }
 
   async function stageBackgrounds() {
-    // Stage 1: medium-res intermediate image
+    // Stage 1: medium-res intermediate image; start grain once dimensions & scale are known
     const med = await loadAndDecode(MED_SRC);
-    if (med && bgImg.dataset.stage !== "high") {
+    if (med && med.naturalWidth > 0 && bgImg.dataset.stage !== "high") {
       section.style.setProperty("--stage-bg", `url("${MED_SRC}")`);
       section.classList.add("has-med");
       bgImg.dataset.stage = "med";
-      resize();
+      activateGrainOnceScaleKnown();
     }
 
     // Stage 2: full-resolution image quietly loaded & decoded, then faded in
@@ -144,13 +159,17 @@
       }
       bgImg.dataset.stage = "high";
       bgImg.classList.add("is-loaded");
-      resize();
+      activateGrainOnceScaleKnown();
+    } else if (!grainReady) {
+      // Fallback if both med and high fail so grain isn't stuck forever
+      activateGrainOnceScaleKnown();
     }
   }
 
   window.addEventListener(
     "resize",
     () => {
+      if (!grainReady) return;
       resize();
       renderPerPixelNoise();
     },
@@ -170,8 +189,6 @@
     }
   });
 
-  // Start grain right away so the page feels alive over esbg-low.jpg
-  resize();
-  startLoop();
+  // Do not start grain until esbg-med.jpg (or esbg.jpg) finishes loading with known dimensions
   stageBackgrounds();
 })();
