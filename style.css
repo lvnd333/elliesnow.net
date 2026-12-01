@@ -27,7 +27,23 @@ body {
   justify-content: center;
   height: 100dvh;
   overflow: hidden;
-  background: #000 url(esbg-low.jpg) center / cover no-repeat;
+  background: #000 url("esbg-low.jpg") center / cover no-repeat;
+}
+
+/* Medium-resolution intermediate layer between esbg-low.jpg and high-res .bg */
+.top::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--stage-bg, none) center / cover no-repeat;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.top.has-med::before {
+  opacity: 1;
 }
 
 .top .bg {
@@ -37,7 +53,7 @@ body {
   height: 100%;
   object-fit: cover;
   opacity: 0;
-  transition: opacity 0.35s ease;
+  transition: opacity 0.45s ease;
   z-index: 0;
   pointer-events: none;
 }
@@ -86,11 +102,42 @@ nav a {
 h1 {
   color: white;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-  /* font-family: "IM Fell DW Pica SC", serif; */
-  font-family: "IM Fell Double Pica", serif;
-  font-weight: 500;
+  font-family: "IM Fell Double Pica", Georgia, "Times New Roman", serif;
+  font-weight: 400;
   font-style: normal;
-  font-size: 26pt;
+  font-size: 28px;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  font-synthesis-weight: none;
+  filter: blur(0.2px);
+}
+
+h1 .letter,
+h1 .letter-space {
+  display: inline-block;
+  --fade-duration: 900ms;
+  transition:
+    opacity var(--fade-duration, 900ms) ease-out,
+    filter var(--fade-duration, 900ms) ease-out;
+  will-change: opacity, filter;
+}
+
+h1 .letter.is-hovered {
+  /*opacity: 0.9;*/
+  filter: blur(0.8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  h1 .letter,
+  h1 .letter-space {
+    transition: none;
+    will-change: auto;
+  }
+
+  h1 .letter.is-hovered {
+    opacity: 1;
+    filter: none;
+  }
 }
 
 nav svg {

@@ -7,82 +7,93 @@
   const ctx = canvas.getContext("2d", { alpha: true });
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  const TILE_SIZE = 256;
-  const TILE_COUNT = 6;
   const TARGET_FPS = 24;
   const FRAME_INTERVAL = 1000 / TARGET_FPS;
+  const MAX_BUFFER_PIXELS = 1600 * 900;
+  const MED_SRC = "esbg-med.jpg";
+  const HIGH_SRC = bgImg.getAttribute("src") || "esbg.jpg";
 
-  let patterns = [];
-  let tileIndex = 0;
+  let width = 0;
+  let height = 0;
+  let imageData = null;
+  let pixels32 = null;
   let lastTime = 0;
   let rafId = null;
-  let started = false;
 
-  function buildSharpTiles() {
-    patterns = [];
-    for (let t = 0; t < TILE_COUNT; t++) {
-      const tileCanvas = document.createElement("canvas");
-      tileCanvas.width = TILE_SIZE;
-      tileCanvas.height = TILE_SIZE;
-      const tCtx = tileCanvas.getContext("2d", { alpha: true });
-      const imgData = tCtx.createImageData(TILE_SIZE, TILE_SIZE);
-      const data = imgData.data;
+  const isLittleEndian = (() => {
+    const buf = new ArrayBuffer(4);
+    new Uint8Array(buf)[0] = 0x01;
+    return new Uint32Array(buf)[0] === 0x01;
+  })();
 
-      for (let i = 0; i < data.length; i += 4) {
-        // Crisp high-contrast monochrome grain specks
-        const r = Math.random();
-        const v = r > 0.5 ? 255 : 0;
-        const a = r > 0.35 && r < 0.65 ? 190 : 90;
-        data[i] = v;
-        data[i + 1] = v;
-        data[i + 2] = v;
-        data[i + 3] = a;
-      }
-
-      tCtx.putImageData(imgData, 0, 0);
-      const pat = ctx.createPattern(tileCanvas, "repeat");
-      if (pat) patterns.push(pat);
+  function packGrayPixel(value, alpha = 255) {
+    if (isLittleEndian) {
+      return ((alpha & 0xff) << 24) | ((value & 0xff) << 16) | ((value & 0xff) << 8) | (value & 0xff);
     }
+    return ((value & 0xff) << 24) | ((value & 0xff) << 16) | ((value & 0xff) << 8) | (alpha & 0xff);
   }
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(1, rect.width);
     const cssH = Math.max(1, rect.height);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    canvas.width = Math.max(1, Math.round(cssW * dpr));
-    canvas.height = Math.max(1, Math.round(cssH * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    let grainW = cssW;
+    let grainH = cssH;
+
+    const refW = bgImg.naturalWidth || cssW;
+    const refH = bgImg.naturalHeight || cssH;
+    if (refW > 0 && refH > 0) {
+      const coverScale = Math.max(cssW / refW, cssH / refH);
+      grainW = cssW / coverScale;
+      grainH = cssH / coverScale;
+    }
+
+    const area = grainW * grainH;
+    if (area > MAX_BUFFER_PIXELS) {
+      const scaleDown = Math.sqrt(MAX_BUFFER_PIXELS / area);
+      grainW *= scaleDown;
+      grainH *= scaleDown;
+    }
+
+    width = Math.max(1, Math.round(grainW));
+    height = Math.max(1, Math.round(grainH));
+
+    canvas.width = width;
+    canvas.height = height;
+    imageData = ctx.createImageData(width, height);
+    pixels32 = new Uint32Array(imageData.data.buffer);
   }
 
-  function drawFrame() {
-    if (!patterns.length) return;
-    const rect = canvas.getBoundingClientRect();
-    const pattern = patterns[tileIndex % patterns.length];
-    tileIndex = (tileIndex + 1) % patterns.length;
-
-    ctx.clearRect(0, 0, rect.width, rect.height);
-    ctx.fillStyle = pattern;
-    ctx.fillRect(0, 0, rect.width, rect.height);
+  function renderPerPixelNoise() {
+    if (!imageData || !pixels32) return;
+    for (let i = 0; i < pixels32.length; i++) {
+      const v = (Math.random() * 256) | 0;
+      pixels32[i] = packGrayPixel(v, 255);
+    }
+    ctx.putImageData(imageData, 0, 0);
   }
 
   function loop(now) {
-    if (document.hidden || reduceMotion.matches) {
+    if (document.hidden) {
       rafId = null;
       return;
     }
-
+    if (reduceMotion.matches) {
+      renderPerPixelNoise();
+      rafId = null;
+      return;
+    }
     if (now - lastTime >= FRAME_INTERVAL) {
       lastTime = now - ((now - lastTime) % FRAME_INTERVAL);
-      drawFrame();
+      renderPerPixelNoise();
     }
     rafId = requestAnimationFrame(loop);
   }
 
   function startLoop() {
     if (rafId || document.hidden) return;
-    drawFrame();
+    renderPerPixelNoise();
     if (!reduceMotion.matches) {
       lastTime = performance.now();
       rafId = requestAnimationFrame(loop);
@@ -96,42 +107,62 @@
     }
   }
 
-  async function onImageReady() {
-    if (started) return;
-    started = true;
+  function loadAndDecode(src) {
+    return new Promise((resolve) => {
+      const loader = new Image();
+      loader.decoding = "async";
+      loader.onload = async () => {
+        try {
+          if (typeof loader.decode === "function") {
+            await loader.decode();
+          }
+        } catch {
+          // Ignore decode rejection if already decoded
+        }
+        resolve(loader);
+      };
+      loader.onerror = () => resolve(null);
+      loader.src = src;
+    });
+  }
 
-    try {
-      if (typeof bgImg.decode === "function") {
-        await bgImg.decode();
-      }
-    } catch {
-      // Proceed even if decode() rejects on an already-ready image
+  async function stageBackgrounds() {
+    // Stage 1: medium-res intermediate image
+    const med = await loadAndDecode(MED_SRC);
+    if (med && bgImg.dataset.stage !== "high") {
+      section.style.setProperty("--stage-bg", `url("${MED_SRC}")`);
+      section.classList.add("has-med");
+      bgImg.dataset.stage = "med";
+      resize();
     }
 
-    bgImg.classList.add("is-loaded");
-    resize();
-    if (!patterns.length) buildSharpTiles();
-    startLoop();
+    // Stage 2: full-resolution image quietly loaded & decoded, then faded in
+    const high = await loadAndDecode(HIGH_SRC);
+    if (high) {
+      if (bgImg.src !== high.src) {
+        bgImg.src = HIGH_SRC;
+      }
+      bgImg.dataset.stage = "high";
+      bgImg.classList.add("is-loaded");
+      resize();
+    }
   }
 
   window.addEventListener(
     "resize",
     () => {
-      if (!started) return;
       resize();
-      drawFrame();
+      renderPerPixelNoise();
     },
     { passive: true }
   );
 
   reduceMotion.addEventListener("change", () => {
-    if (!started) return;
     stopLoop();
     startLoop();
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!started) return;
     if (document.hidden) {
       stopLoop();
     } else {
@@ -139,10 +170,8 @@
     }
   });
 
-  if (bgImg.complete && bgImg.naturalWidth > 0) {
-    onImageReady();
-  } else {
-    bgImg.addEventListener("load", onImageReady, { once: true, passive: true });
-    bgImg.addEventListener("error", onImageReady, { once: true, passive: true });
-  }
+  // Start grain right away so the page feels alive over esbg-low.jpg
+  resize();
+  startLoop();
+  stageBackgrounds();
 })();
