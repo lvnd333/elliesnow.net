@@ -117,7 +117,7 @@ h1 {
   line-height: 1.15;
   letter-spacing: 0.02em;
   font-synthesis-weight: none;
-  filter: blur(0.2px);
+  filter: blur(0.6px);
 }
 
 h1 .letter,
@@ -126,13 +126,15 @@ h1 .letter-space {
   --fade-duration: 900ms;
   transition:
     opacity var(--fade-duration, 900ms) ease-out,
-    filter var(--fade-duration, 900ms) ease-out;
-  will-change: opacity, filter;
+    filter var(--fade-duration, 900ms) ease-out,
+    color var(--fade-duration, 900ms) ease-out;
+  will-change: opacity, filter, color;
 }
 
 h1 .letter.is-hovered {
   /*opacity: 0.9;*/
   filter: blur(0.8px);
+  color: #d2e3f6;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -148,18 +150,50 @@ h1 .letter.is-hovered {
   }
 }
 
+nav a {
+  display: block;
+  padding: 8px;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.08)) blur(0.4px);
+  transition: filter 550ms ease-out 30ms;
+}
+
+nav a:hover,
+nav a:focus-visible {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.08)) blur(0.8px);
+  transition: filter 220ms ease-out;
+}
+
 nav svg {
   display: block;
   width: 24px;
   height: 24px;
-  fill: #ffffff;
-  filter: drop-shadow(0 2px 4px rgba(0, 10, 0, 0.15));
-  transition: fill 0.1s ease;
+  fill: #fff;
+  transition: fill 550ms ease-out 30ms;
 }
 
 nav a:hover svg,
 nav a:focus-visible svg {
   fill: #d2e3f6;
+  transition: fill 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  nav a,
+  nav a:hover,
+  nav a:focus-visible,
+  nav svg,
+  nav a:hover svg,
+  nav a:focus-visible svg {
+    transition: none;
+  }
+  nav a:hover,
+  nav a:focus-visible {
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.08)) blur(0.4px);
+  }
+  nav a:hover svg,
+  nav a:focus-visible svg {
+    fill: #fff;
+  }
 }
 
 a {
