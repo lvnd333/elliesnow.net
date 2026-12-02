@@ -10,10 +10,15 @@
   const TARGET_FPS = 24;
   const FRAME_INTERVAL = 1000 / TARGET_FPS;
   const MAX_BUFFER_PIXELS = 1280 * 720;
-  // 1.0 = 1 grain pixel per visible background image pixel; < 1 = coarser grain, > 1 = finer
   const GRAIN_TO_IMAGE_SCALE = 1;
-  // Number of precomputed noise frames cycled in the animation loop
-  const FRAME_BANK_SIZE = 6;
+
+  const INITIAL_BANK_SIZE = 4;
+  const MAX_BANK_SIZE = 64;
+  // Cap total offscreen pixel data across all bank frames (~24M RGBA pixels ≈ ~96MB worst-case, much less on small crops)
+  const MAX_BANK_TOTAL_PIXELS = 24_000_000;
+  // Only expand when frame draw+generation stays under this budget (ms)
+  const MAX_BUILD_MS_PER_STEP = 6;
+
   const MED_SRC = "esbg-med.jpg";
   const HIGH_SRC = bgImg.getAttribute("src") || "esbg.jpg";
 
@@ -21,12 +26,16 @@
   let height = 0;
   let frameBank = [];
   let frameIndex = 0;
+  let stepCounter = 0;
   let lastTime = 0;
   let rafId = null;
+  let idleId = null;
   let grainReady = false;
   let activeSource = null;
+  let bankCapped = false;
+  let seedCounter = 0x12345678;
 
-  function createRng(seed = 0x9e3779b9) {
+  function createRng(seed) {
     let state = seed >>> 0;
     return () => {
       state ^= state << 13;
@@ -49,29 +58,101 @@
     return null;
   }
 
-  function buildFrameBank(w, h) {
-    const bank = [];
-    for (let f = 0; f < FRAME_BANK_SIZE; f++) {
-      const offscreen = document.createElement("canvas");
-      offscreen.width = w;
-      offscreen.height = h;
-      const offCtx = offscreen.getContext("2d", { alpha: false });
-      const imgData = offCtx.createImageData(w, h);
-      const data = imgData.data;
-      const nextByte = createRng(0x12345678 + f * 0x85ebca6b);
-
-      for (let i = 0; i < data.length; i += 4) {
-        const v = nextByte();
-        data[i] = v;
-        data[i + 1] = v;
-        data[i + 2] = v;
-        data[i + 3] = 255;
-      }
-
-      offCtx.putImageData(imgData, 0, 0);
-      bank.push(offscreen);
+  function canAddFrame() {
+    if (bankCapped) return false;
+    if (frameBank.length >= MAX_BANK_SIZE) {
+      bankCapped = true;
+      return false;
     }
-    return bank;
+    const perFramePixels = Math.max(1, width * height);
+    if ((frameBank.length + 1) * perFramePixels > MAX_BANK_TOTAL_PIXELS) {
+      bankCapped = true;
+      return false;
+    }
+    return true;
+  }
+
+  function buildSingleFrame(w, h) {
+    const t0 = performance.now();
+    const offscreen = document.createElement("canvas");
+    offscreen.width = w;
+    offscreen.height = h;
+    const offCtx = offscreen.getContext("2d", { alpha: false });
+    const imgData = offCtx.createImageData(w, h);
+    const data = imgData.data;
+
+    seedCounter = (seedCounter + 0x85ebca6b) >>> 0;
+    const nextByte = createRng(seedCounter);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const v = nextByte();
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+
+    offCtx.putImageData(imgData, 0, 0);
+    const elapsed = performance.now() - t0;
+
+    // If generating a single frame already takes too long, stop growing so we don't tax the device
+    if (elapsed > MAX_BUILD_MS_PER_STEP && frameBank.length >= INITIAL_BANK_SIZE) {
+      bankCapped = true;
+    }
+
+    return offscreen;
+  }
+
+  function initFrameBank(w, h) {
+    frameBank = [];
+    bankCapped = false;
+    frameIndex = 0;
+    stepCounter = 0;
+
+    const initialCount = Math.min(INITIAL_BANK_SIZE, MAX_BANK_SIZE);
+    for (let f = 0; f < initialCount; f++) {
+      frameBank.push(buildSingleFrame(w, h));
+      if (bankCapped) break;
+    }
+  }
+
+  function tryGrowBank(frameDeltaMs = FRAME_INTERVAL) {
+    if (!grainReady || document.hidden || reduceMotion.matches) return;
+    if (!canAddFrame()) return;
+    // Only grow if animation pacing is healthy (not dropping far below target FPS)
+    if (frameDeltaMs > FRAME_INTERVAL * 1.35) return;
+
+    frameBank.push(buildSingleFrame(width, height));
+  }
+
+  function scheduleIdleGrowth() {
+    if (idleId || bankCapped || document.hidden || reduceMotion.matches) return;
+    if (typeof requestIdleCallback === "function") {
+      idleId = requestIdleCallback(
+        (deadline) => {
+          idleId = null;
+          while (
+            !bankCapped &&
+            canAddFrame() &&
+            !document.hidden &&
+            deadline.timeRemaining() > MAX_BUILD_MS_PER_STEP
+          ) {
+            frameBank.push(buildSingleFrame(width, height));
+          }
+          if (!bankCapped && !document.hidden && !reduceMotion.matches) {
+            scheduleIdleGrowth();
+          }
+        },
+        { timeout: 1000 }
+      );
+    }
+  }
+
+  function cancelIdleGrowth() {
+    if (idleId && typeof cancelIdleCallback === "function") {
+      cancelIdleCallback(idleId);
+      idleId = null;
+    }
   }
 
   function resize() {
@@ -107,7 +188,7 @@
     const nextW = Math.max(1, Math.round(grainW));
     const nextH = Math.max(1, Math.round(grainH));
 
-    if (nextW === width && nextH === height && frameBank.length === FRAME_BANK_SIZE) {
+    if (nextW === width && nextH === height && frameBank.length > 0) {
       return;
     }
 
@@ -116,19 +197,27 @@
     canvas.width = width;
     canvas.height = height;
     ctx.imageSmoothingEnabled = false;
-    frameBank = buildFrameBank(width, height);
-    frameIndex = 0;
+    initFrameBank(width, height);
+    scheduleIdleGrowth();
   }
 
   function renderGrainFrame() {
     if (!grainReady || frameBank.length === 0) return;
-    const tile = frameBank[frameIndex];
-    frameIndex = (frameIndex + 1) % frameBank.length;
 
+    // Coprime-style jump through the bank so consecutive frames feel less predictable than 0,1,2...
+    if (frameBank.length > 1) {
+      const stride = frameBank.length % 2 === 0 ? 3 : 2;
+      frameIndex = (frameIndex + stride) % frameBank.length;
+    } else {
+      frameIndex = 0;
+    }
+    stepCounter++;
+
+    const tile = frameBank[frameIndex];
     ctx.imageSmoothingEnabled = false;
-    // Slight wrap offset on each cycle breaks static repetition without CPU noise generation
-    const shiftX = (frameIndex * 17) % width;
-    const shiftY = (frameIndex * 29) % height;
+
+    const shiftX = (stepCounter * 17) % width;
+    const shiftY = (stepCounter * 29) % height;
 
     if (shiftX === 0 && shiftY === 0) {
       ctx.drawImage(tile, 0, 0, width, height);
@@ -157,9 +246,11 @@
       rafId = null;
       return;
     }
-    if (now - lastTime >= FRAME_INTERVAL) {
-      lastTime = now - ((now - lastTime) % FRAME_INTERVAL);
+    const delta = now - lastTime;
+    if (delta >= FRAME_INTERVAL) {
+      lastTime = now - (delta % FRAME_INTERVAL);
       renderGrainFrame();
+      tryGrowBank(delta);
     }
     rafId = requestAnimationFrame(loop);
   }
@@ -169,6 +260,7 @@
     renderGrainFrame();
     if (!reduceMotion.matches) {
       lastTime = performance.now();
+      scheduleIdleGrowth();
       rafId = requestAnimationFrame(loop);
     }
   }
@@ -178,6 +270,7 @@
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    cancelIdleGrowth();
   }
 
   function activateOrUpdateGrain() {
@@ -234,7 +327,6 @@
     }
   }
 
-  // React if .bg src or dimensions change dynamically later
   bgImg.addEventListener("load", () => {
     if (bgImg.naturalWidth > 0) {
       activeSource = bgImg;
