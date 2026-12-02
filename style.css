@@ -80,6 +80,14 @@ body {
   z-index: 2;
 }
 
+.top,
+.top::before,
+.top .bg,
+.top .grain {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 img:not(.bg) {
   width: min(85vw, 350px);
   height: auto;
