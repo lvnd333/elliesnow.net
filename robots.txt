@@ -1,0 +1,7 @@
+# robots.txt for https://elliesnow.net/
+# Everything is public and meant to be found, so all crawlers are welcome.
+
+User-agent: *
+Allow: /
+
+Sitemap: https://elliesnow.net/sitemap.xml
